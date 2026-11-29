@@ -29,8 +29,9 @@ JSON input and the supplied output ceiling per candidate. A 401 replay needs fre
 An applicable ceiling that cannot admit the reservation returns a Gemini-shaped 429 with
 `workflow_spend_exhausted`. The final request log settles reported input and output usage,
 including reasoning. Sends without final usage retain unresolved spend at the reservation size.
-The destination policy checks the base URL and redirects remain manual. Only proxy-constructed
-headers and the bound OAuth credential go upstream.
+The destination policy checks the base URL, redirects remain manual, and each physical send resolves
+the provider's direct, `noProxy`, HTTP(S)-proxy or SOCKS route against the Antigravity destination.
+Only proxy-constructed headers and the bound OAuth credential go upstream.
 
 `src/server/gemini-native-wire.ts` validates the JSON object and embeds the original request
 under the CCA `request` member. It extracts successful `response` members by source offsets

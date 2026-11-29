@@ -64,6 +64,24 @@ test("native generation preserves source JSON, binds project and replaces ingres
   expect(getActiveTurnCount()).toBe(baseline);
 });
 
+test.each([
+  ["direct", { proxy: "direct" }, false],
+  ["matching noProxy", { proxy: "http://provider-proxy.invalid:3128", noProxy: "daily-cloudcode-pa.googleapis.com" }, false],
+  ["provider proxy", { proxy: "http://provider-proxy.invalid:3128" }, "http://provider-proxy.invalid:3128/"],
+] as const)("native generation honors %s provider egress", async (_name, egress, expectedProxy) => {
+  let seenProxy: unknown;
+  const cfg = { ...config, providers: { "google-antigravity": { ...config.providers["google-antigravity"], ...egress } } } as OcxConfig;
+  const response = await run(request(), {
+    access: async () => old, refresh: async () => { throw new Error("unexpected refresh"); },
+    fetch: transport((_url, init) => {
+      seenProxy = (init as RequestInit & { proxy?: unknown }).proxy;
+      return new Response('{"response":{}}');
+    }),
+  }, false, cfg);
+  expect(response.status).toBe(200);
+  expect(seenProxy).toBe(expectedProxy);
+});
+
 const fixtureCredentials = [
   { name: "access token", wire: old.accessToken },
   { name: "project ID", wire: old.projectId! },

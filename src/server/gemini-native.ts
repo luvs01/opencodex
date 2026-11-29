@@ -26,6 +26,8 @@ import { noteCredentialAttemptSend, sealCredentialRefusal } from "./credential-r
 import { DEFAULT_STALL_TIMEOUT_SEC, resolveStallTimeoutMs } from "../stall-timeout";
 import { isLocalUpstream } from "../lib/local-upstream";
 import { assertProviderDestinationAllowed } from "../lib/destination-policy";
+import { providerEgressFetchInit, resolveProviderEgress } from "../lib/provider-egress";
+import { configuredOutboundFetch } from "../lib/proxy-env";
 import { clientFacingModelLabel, type ClientFacingModelLabel } from "../lib/error-destination";
 import { registerTurn, unregisterTurn, type ActiveTurnLease } from "./lifecycle";
 import { containsGeminiCredential, geminiNativeReasoningFields, geminiSseTransform, readGeminiText, validateGeminiObject, GEMINI_NATIVE_MAX_BYTES, GEMINI_NATIVE_ERROR_CODE, unwrapGeminiResponse, wrapGeminiRequest } from "./gemini-native-wire";
@@ -193,6 +195,8 @@ export async function handleGeminiNative(
         }
         const body = wrapGeminiRequest(raw, model, access.projectId!);
         if (logCtx) stampOAuthAccountLabel(logCtx, GEMINI_NATIVE_PROVIDER, { authMode: "oauth" }, access.accountId);
+        const target = `${baseUrl.replace(/\/$/, "")}/v1internal:${method}`;
+        const egress = resolveProviderEgress({ providerName: GEMINI_NATIVE_PROVIDER, provider, url: target });
         const report = physicalBudget && createPhysicalSendReporter(physicalBudget, () => ({
           poolId: GEMINI_NATIVE_PROVIDER, identityId: logCtx?.accountLogLabel,
         }));
@@ -212,11 +216,12 @@ export async function handleGeminiNative(
             Object.assign(logCtx.activeAttempt!, reasoning);
           }
           dispatched = true;
-          return await fetchWithAttemptDeadline(`${baseUrl.replace(/\/$/, "")}/v1internal:${method}`, {
+          return await fetchWithAttemptDeadline(target, {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${access.accessToken}`, "User-Agent": antigravityUserAgentForWireModel(model) },
             body,
-          }, config.connectTimeoutMs ?? 200_000, ac.signal, true, deps.fetch);
+          }, config.connectTimeoutMs ?? 200_000, ac.signal, true,
+          ((input, init) => configuredOutboundFetch(input, { ...init, ...providerEgressFetchInit(egress) }, deps.fetch)) as typeof globalThis.fetch);
         } finally {
           try { if (dispatched) report?.(1); }
           finally { report?.close?.(); }
