@@ -593,17 +593,21 @@ export function createAgyAcpAdapter(provider: OcxProviderConfig, deps: AgyAcpDep
     }
 
     function flush(rawLine: string): void {
-      if (Buffer.byteLength(rawLine, "utf8") > MAX_ACP_LINE_BYTES) return fail("agy_acp_protocol", "frame over the line limit");
-      const line = rawLine.trim();
-      if (!line || settled) return;
-      let parsedFrame: unknown;
-      try { parsedFrame = JSON.parse(line); } catch {
-        // Banner text before the first frame is tolerated; after it, a bad line is corruption.
-        if (sawFrame || line.startsWith("{")) fail("agy_acp_protocol", "malformed frame");
-        return;
+      try {
+        if (Buffer.byteLength(rawLine, "utf8") > MAX_ACP_LINE_BYTES) return fail("agy_acp_protocol", "frame over the line limit");
+        const line = rawLine.trim();
+        if (!line || settled) return;
+        let parsedFrame: unknown;
+        try { parsedFrame = JSON.parse(line); } catch {
+          // Banner text before the first frame is tolerated; after it, a bad line is corruption.
+          if (sawFrame || line.startsWith("{")) fail("agy_acp_protocol", "malformed frame");
+          return;
+        }
+        sawFrame = true;
+        handle(parsedFrame);
+      } catch {
+        fail("agy_acp_protocol", "malformed frame");
       }
-      sawFrame = true;
-      handle(parsedFrame);
     }
 
     incoming.abortSignal?.addEventListener("abort", onAbort, { once: true });

@@ -11,6 +11,11 @@ import { PassThrough } from "node:stream";
 import { createAgyAcpAdapter, AGY_ACP_ARGS, type AgyAcpDeps } from "../../src/adapters/agy-acp/adapter";
 import { clearAgyVersionCacheForTests } from "../../src/adapters/agy-acp/binary";
 import {
+  MAX_ACP_TOOL_ARGUMENT_BYTES,
+  MAX_ACP_TOOL_ARGUMENT_DEPTH,
+  MAX_ACP_TOOL_ARGUMENT_NODES,
+} from "../../src/adapters/agy-acp/client-tools";
+import {
   MAX_ACP_IMAGE_ENCODED_BYTES,
   MAX_ACP_LINE_BYTES,
   MAX_ACP_PROMPT_CHARS,
@@ -1139,13 +1144,17 @@ describe("agy acp use policy at runTurn", () => {
 });
 
 describe("host tools and multimodal replay", () => {
-  const tool = { name: "read_fixture", description: "Read a test fixture", parameters: { type: "object", properties: {} } };
+  const tool = { name: "read_fixture", description: "Read a test fixture", parameters: { type: "object", properties: {
+    path: { type: "string" }, options: { type: "object", properties: { line: { type: "number" } } },
+  } } };
   function withTool(): OcxParsedRequest {
     const request = parsed();
     request.context.tools = [tool];
     return request;
   }
-  const call = { toolCallId: "local-1", name: "mcp_opencodex_read_fixture", rawInput: { toolSummary: "Read fixture" } };
+  const call = { toolCallId: "local-1", name: "mcp_opencodex_read_fixture", rawInput: {
+    path: "fixture.txt", options: { line: 2 }, toolSummary: "Read fixture",
+  } };
 
   test("returns a declared call to the host after cleanup and replays its image result alongside the attachment", async () => {
     const request = withTool();
@@ -1158,7 +1167,9 @@ describe("host tools and multimodal replay", () => {
     expect(first.sent.find(frame => frame.id === 101)?.result).toEqual({ outcome: { outcome: "cancelled" } });
     const start = first.events.find(event => event.type === "tool_call_start");
     expect(start?.name).toBe(tool.name);
-    expect(first.events.find(event => event.type === "tool_call_delta")).toMatchObject({ arguments: "{}" });
+    expect(first.events.find(event => event.type === "tool_call_delta")).toMatchObject({
+      arguments: JSON.stringify({ path: "fixture.txt", options: { line: 2 } }),
+    });
     expect(terminal(first)).toMatchObject([{ type: "done", stopReason: "tool_use" }]);
 
     const image = (data: string) => ({ type: "image" as const, imageUrl: "data:image/png;base64," + data });
@@ -1221,6 +1232,22 @@ describe("host tools and multimodal replay", () => {
     }
     expect(result.events.some(event => event.type === "tool_call_start")).toBe(false);
     expect(terminal(result)).toMatchObject([{ type: "done" }]);
+  });
+
+  test.each([
+    ["nesting depth", "rawInput", () => "{\"nested\":".repeat(MAX_ACP_TOOL_ARGUMENT_DEPTH + 1) + "null" + "}".repeat(MAX_ACP_TOOL_ARGUMENT_DEPTH + 1)],
+    ["node count", "args", () => `{\"items\":[${"null,".repeat(MAX_ACP_TOOL_ARGUMENT_NODES)}null]}`],
+    ["serialized bytes", "rawInput", () => `{\"value\":\"${"x".repeat(MAX_ACP_TOOL_ARGUMENT_BYTES)}\"}`],
+  ] as const)("rejects tool arguments over the %s limit and cleans up the turn", async (_limit, inputField, input) => {
+    let child!: FakeChild;
+    const result = await run(script(frame => {
+      if (frame.method !== "session/prompt") return;
+      child.stdout.write(`{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"local-1\",\"name\":\"mcp_opencodex_read_fixture\",\"${inputField}\":${input()}}}}\n`);
+      return true;
+    }), { parsed: withTool(), beforeRun: spawned => { child = spawned; } });
+    expect(errorCode(result)).toBe("agy_acp_protocol");
+    expect(result.events.some(event => event.type === "tool_call_start")).toBe(false);
+    expect(result.removed).toBe(true);
   });
 
   test("discards a captured call when the model changes in the same stdout batch", async () => {
